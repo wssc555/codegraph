@@ -25,6 +25,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { AgentTarget, DetectionResult, InstallOptions, Location, WriteResult } from './types';
 import { hasCodegraphServer, removeCodegraphServer, upsertCodegraphServer } from './json-config';
+import { ompGlobalAgentDir } from './omp';
 import {
   configDirFromEnv,
   getStdioServerConfig,
@@ -81,11 +82,19 @@ class PiTarget implements AgentTarget {
   }
 
   uninstall(loc: Location): WriteResult {
+    const notes: string[] = [];
+    if (loc === 'global') {
+      const dir = configDir('global');
+      if (dir === ompGlobalAgentDir()) {
+        notes.push(`Pi and omp share ${dir}: removing this entry unconfigures the server for omp too.`);
+      }
+    }
     return {
       files: [
         removeCodegraphServer(mcpJsonPath(loc)),
         removeInstructionsEntry(instructionsPath(loc)),
       ],
+      ...(notes.length ? { notes } : {}),
     };
   }
 

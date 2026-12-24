@@ -87,7 +87,7 @@ describe('standalone installer Windows shell guidance (#1294)', () => {
 // `$HOME` (POSIX) / `$USERPROFILE` (Windows) env vars that
 // `os.homedir()` reads first. Same trick the rest of the suite uses
 // when it needs a mock home.
-const AGENT_HOME_OVERRIDES = ['QWEN_HOME', 'DSH_HOME', 'GROK_HOME', 'KIMI_CODE_HOME', 'QODER_CONFIG_DIR', 'PI_CODING_AGENT_DIR'];
+const AGENT_HOME_OVERRIDES = ['QWEN_HOME', 'DSH_HOME', 'GROK_HOME', 'KIMI_CODE_HOME', 'QODER_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR', 'OMP_PROFILE', 'PI_PROFILE'];
 
 function setHome(dir: string): { restore: () => void } {
   const overrides = AGENT_HOME_OVERRIDES.map((name) => [name, process.env[name]] as const);
@@ -1405,7 +1405,7 @@ describe('Installer targets — registry', () => {
     expect(getTarget('copilot-vscode')?.id).toBe('copilot-vscode');
     expect(getTarget('copilot-cli')?.id).toBe('copilot-cli');
     expect(getTarget('copilot-jetbrains')?.id).toBe('copilot-jetbrains');
-    for (const id of ['bob', 'droid', 'windsurf', 'qwen', 'dsh', 'grok', 'kimi', 'qoder', 'pi']) {
+    for (const id of ['bob', 'droid', 'windsurf', 'qwen', 'dsh', 'grok', 'kimi', 'qoder', 'pi', 'omp']) {
       expect(getTarget(id)?.id).toBe(id);
     }
     expect(getTarget('not-a-real-target')).toBeUndefined();
@@ -2433,6 +2433,7 @@ describe('Installer — install --refresh keeps each agent\'s instructions file 
     ['grok', (home) => path.join(home, '.grok', 'rules', 'codegraph.md')],
     ['kimi', (home) => path.join(home, '.kimi-code', 'AGENTS.md')],
     ['pi', (home) => path.join(home, '.pi', 'agent', 'AGENTS.md')],
+    ['omp', (home) => path.join(home, '.omp', 'agent', 'AGENTS.md')],
   ];
   const USER = `${CODEGRAPH_SECTION_START}\n## CodeGraph\n\n# My notes\n\nAlways run the tests first.\n\n`;
 
@@ -4085,6 +4086,7 @@ const JSON_TARGETS: JsonTargetCase[] = [
   { id: 'kimi', global: ['.kimi-code', 'mcp.json'], local: ['.kimi-code', 'mcp.json'], entry: STDIO_ENTRY, globalInstructions: ['.kimi-code', 'AGENTS.md'], localInstructions: ['AGENTS.md'] },
   { id: 'qoder', global: ['.qoder', 'settings.json'], local: ['.qoder', 'settings.local.json'], entry: STDIO_ENTRY, globalInstructions: null, localInstructions: null },
   { id: 'pi', global: ['.pi', 'agent', 'mcp.json'], local: ['.pi', 'mcp.json'], entry: { ...STDIO_ENTRY, exposure: 'direct' }, globalInstructions: ['.pi', 'agent', 'AGENTS.md'], localInstructions: ['AGENTS.md'] },
+  { id: 'omp', global: ['.omp', 'agent', 'mcp.json'], local: ['.omp', 'mcp.json'], entry: STDIO_ENTRY, globalInstructions: ['.omp', 'agent', 'AGENTS.md'], localInstructions: ['AGENTS.md'] },
 ];
 
 /** Runs each test with a throwaway home and working directory. */
@@ -4323,6 +4325,7 @@ describe('Installer targets — agents with a JSON mcpServers file', () => {
     ['kimi', 'KIMI_CODE_HOME', ['mcp.json', 'AGENTS.md']],
     ['qoder', 'QODER_CONFIG_DIR', ['settings.json']],
     ['pi', 'PI_CODING_AGENT_DIR', ['mcp.json', 'AGENTS.md']],
+    ['omp', 'PI_CODING_AGENT_DIR', ['mcp.json', 'AGENTS.md']],
     ['dsh', 'DSH_HOME', ['cordis.patch.yml', 'AGENTS.md']],
     ['grok', 'GROK_HOME', ['config.toml', path.join('rules', 'codegraph.md')]],
   ] as const)('%s: a global install follows %s', (id, name, files) => {
@@ -4361,6 +4364,111 @@ describe('Installer targets — agents with a JSON mcpServers file', () => {
     } finally {
       delete process.env.CODEGRAPH_TEST_HOME_DIR;
     }
+  });
+
+  it('omp: falls back to ~/.omp/agent (not pi\'s) and treats PI_CONFIG_DIR as a folder name', () => {
+    const target = getTarget('omp')!;
+    expect(target.install('global', { autoAllow: false }).files.map((f) => f.path)).toEqual([
+      path.join(dirs.home(), '.omp', 'agent', 'mcp.json'),
+      path.join(dirs.home(), '.omp', 'agent', 'AGENTS.md'),
+    ]);
+    expect(fs.existsSync(path.join(dirs.home(), '.pi'))).toBe(false);
+
+    process.env.PI_CONFIG_DIR = '.renamed';
+    expect(target.install('global', { autoAllow: false }).files.map((f) => f.path)).toEqual([
+      path.join(dirs.home(), '.renamed', 'agent', 'mcp.json'),
+      path.join(dirs.home(), '.renamed', 'agent', 'AGENTS.md'),
+    ]);
+  });
+
+  it.each([
+    ['OMP_PROFILE names a profile and ignores PI_CODING_AGENT_DIR', { OMP_PROFILE: 'work', PI_CODING_AGENT_DIR: 'ignored' }, ['profiles', 'work', 'agent']],
+    ['PI_PROFILE is the fallback when OMP_PROFILE is undefined', { PI_PROFILE: 'work' }, ['profiles', 'work', 'agent']],
+    ['an explicitly empty OMP_PROFILE selects the default profile', { OMP_PROFILE: '', PI_PROFILE: 'work' }, ['agent']],
+    ['OMP_PROFILE=default selects the default profile', { OMP_PROFILE: 'default', PI_PROFILE: 'work' }, ['agent']],
+    ['a blank PI_PROFILE selects the default profile', { PI_PROFILE: '  ' }, ['agent']],
+  ])('omp: %s', (_name, env, segments) => {
+    for (const [key, value] of Object.entries(env)) {
+      process.env[key] = key === 'PI_CODING_AGENT_DIR' ? path.join(dirs.home(), value) : value;
+    }
+    try {
+      const target = getTarget('omp')!;
+      const expectedDir = path.join(dirs.home(), '.omp', ...segments);
+      expect(target.install('global', { autoAllow: false }).files.map((f) => f.path)).toEqual([
+        path.join(expectedDir, 'mcp.json'),
+        path.join(expectedDir, 'AGENTS.md'),
+      ]);
+      expect(target.detect('global').alreadyConfigured).toBe(true);
+    } finally {
+      for (const key of Object.keys(env)) delete process.env[key];
+    }
+  });
+
+  it('omp: printConfig matches the entry install writes', () => {
+    const target = getTarget('omp')!;
+    for (const loc of ['global', 'local'] as const) {
+      const printed = target.printConfig(loc);
+      const entry = JSON.parse(printed.slice(printed.indexOf('{'))).mcpServers.codegraph;
+      expect(entry).toEqual(STDIO_ENTRY);
+      target.install(loc, { autoAllow: false });
+      const file = path.join(
+        loc === 'global' ? dirs.home() : dirs.cwd(),
+        ...(loc === 'global' ? ['.omp', 'agent', 'mcp.json'] : ['.omp', 'mcp.json']),
+      );
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8')).mcpServers.codegraph).toEqual(entry);
+      target.uninstall(loc);
+    }
+  });
+
+  it('omp: keeps a $schema key in mcp.json through install and uninstall', () => {
+    const file = path.join(dirs.home(), '.omp', 'agent', 'mcp.json');
+    const before = '{\n  "$schema": "https://example.com/mcp-schema.json",\n  "mcpServers": {\n    "other": {\n      "command": "x"\n    }\n  }\n}\n';
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, before);
+    const target = getTarget('omp')!;
+
+    target.install('global', { autoAllow: false });
+    const installed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    expect(installed.$schema).toBe('https://example.com/mcp-schema.json');
+    expect(installed.mcpServers.other).toEqual({ command: 'x' });
+    expect(installed.mcpServers.codegraph).toEqual(STDIO_ENTRY);
+
+    target.uninstall('global');
+    expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+  });
+
+  it('omp: local install and uninstall never touch Claude\'s .mcp.json', () => {
+    const shared = path.join(dirs.cwd(), '.mcp.json');
+    getTarget('claude')!.install('local', { autoAllow: false });
+    const before = fs.readFileSync(shared, 'utf-8');
+    const omp = getTarget('omp')!;
+
+    omp.install('local', { autoAllow: false });
+    omp.uninstall('local');
+
+    expect(fs.readFileSync(shared, 'utf-8')).toBe(before);
+  });
+
+  it('pi and omp sharing PI_CODING_AGENT_DIR manage one entry; uninstalling either removes it', () => {
+    const sharedDir = path.join(dirs.home(), 'shared-agent');
+    process.env.PI_CODING_AGENT_DIR = sharedDir;
+    const file = path.join(sharedDir, 'mcp.json');
+    const pi = getTarget('pi')!;
+    const omp = getTarget('omp')!;
+
+    pi.install('global', { autoAllow: false });
+    omp.install('global', { autoAllow: false });
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({
+      mcpServers: { codegraph: { ...STDIO_ENTRY, exposure: 'direct' } },
+    });
+    expect(omp.detect('global').alreadyConfigured).toBe(true);
+
+    expect(omp.uninstall('global').notes?.join(' ')).toMatch(/share.*Pi/i);
+    expect(fs.existsSync(file)).toBe(false);
+
+    pi.install('global', { autoAllow: false });
+    expect(pi.uninstall('global').notes?.join(' ')).toMatch(/share.*omp/i);
+    expect(fs.existsSync(file)).toBe(false);
   });
 });
 
